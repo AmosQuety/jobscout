@@ -1,0 +1,37 @@
+# jobscout-scraper.service — systemd unit for the JobScout scraper daemon
+# 
+# INSTALLATION (Linux production server):
+#   1. Copy this file to /etc/systemd/system/jobscout-scraper.service
+#   2. Edit the User, WorkingDirectory, and ExecStart paths below
+#   3. sudo systemctl daemon-reload
+#   4. sudo systemctl enable jobscout-scraper   # auto-start on boot
+#   5. sudo systemctl start jobscout-scraper    # start now
+#   6. sudo systemctl status jobscout-scraper   # check status
+
+[Unit]
+Description=JobScout Background Job Scraper
+After=network.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+
+WorkingDirectory=/home/ubuntu/jobscout/backend
+ExecStart=/home/ubuntu/jobscout/backend/venv/bin/python run_scraper_daemon.py --interval 4
+
+# Restart automatically if it crashes
+Restart=on-failure
+RestartSec=30
+
+# Environment
+Environment=FLASK_ENV=production
+EnvironmentFile=/home/ubuntu/jobscout/backend/.env
+
+# Logging — view with: sudo journalctl -u jobscout-scraper -f
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
