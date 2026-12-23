@@ -24,7 +24,7 @@ export default function Error({
         </div>
         <h2 className="text-2xl font-bold text-slate-800 mb-4">System Error</h2>
         <p className="text-slate-500 mb-8">
-          We're sorry, but something went wrong. Our team has been notified.
+          Sorry, something went wrong on our side. Please try again.
         </p>
         <div className="flex flex-col sm:flex-row gap-3 justify-center">
           <button
