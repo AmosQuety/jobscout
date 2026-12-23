@@ -141,20 +141,27 @@ def save_jobs(jobs: Iterable[Dict], now: Optional[datetime] = None) -> Dict[str,
 
     for job in jobs:
         values = {k: v for k, v in job.items() if not k.startswith('_')}
-        values['fingerprint'] = job_fingerprint(values['title'], values['company'], values['country'])
-        if values['link'] in batch_links or values['fingerprint'] in batch_prints:
+        # Only jobs that name their employer can be matched across boards:
+        # two "Accountant" posts with no company are probably different jobs.
+        values['fingerprint'] = (
+            job_fingerprint(values['title'], values['company'], values['country'])
+            if values['company'] else None
+        )
+        fp = values['fingerprint']
+        if values['link'] in batch_links or (fp and fp in batch_prints):
             counts['duplicates'] += 1
             continue
         batch_links.add(values['link'])
-        batch_prints.add(values['fingerprint'])
+        if fp:
+            batch_prints.add(fp)
 
         existing = Job.query.filter_by(link=values['link']).first()
         if existing is None:
             # Same vacancy already listed from another board?
             twin = Job.query.filter(
-                Job.fingerprint == values['fingerprint'],
+                Job.fingerprint == fp,
                 Job.is_active.is_(True),
-            ).first()
+            ).first() if fp else None
             if twin is not None:
                 twin.last_seen_at = now
                 if values['expiry_date'] and (twin.expiry_date is None

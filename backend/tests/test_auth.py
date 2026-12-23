@@ -168,3 +168,10 @@ def test_delete_account(client, sample_user):
     assert client.delete('/api/v1/auth/profile', headers=headers, json={'password': 'wrong'}).status_code == 400
     assert client.delete('/api/v1/auth/profile', headers=headers, json={'password': 'password123'}).status_code == 200
     assert client.post('/api/v1/auth/login', json={'email': 'test@example.com', 'password': 'password123'}).status_code == 401
+
+
+def test_bad_tokens_get_401_not_422(client):
+    for header in ['Bearer garbage', 'Bearer a.b.c']:
+        r = client.get('/api/v1/auth/profile', headers={'Authorization': header})
+        assert r.status_code == 401
+    assert client.post('/api/v1/auth/refresh', headers={'Authorization': 'Bearer nope'}).status_code == 401

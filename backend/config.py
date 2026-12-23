@@ -40,11 +40,8 @@ class BaseConfig:
     JWT_SECRET_KEY = os.getenv('JWT_SECRET_KEY', _DEV_JWT_SECRET)
     JWT_ACCESS_TOKEN_EXPIRES = timedelta(hours=1)
     JWT_REFRESH_TOKEN_EXPIRES = timedelta(days=30)
-    # Ensure missing/invalid tokens return 401 for frontend interceptors
+    # Token errors all answer 401 (see register_jwt_handlers in app/__init__.py).
     JWT_ERROR_MESSAGE_KEY = 'error'
-    JWT_UNAUTHORIZED_STATUS_CODE = 401
-    JWT_INVALID_TOKEN_STATUS_CODE = 401
-    JWT_EXPIRED_TOKEN_STATUS_CODE = 401
 
     SQLALCHEMY_TRACK_MODIFICATIONS = False
     SQLALCHEMY_ENGINE_OPTIONS = {

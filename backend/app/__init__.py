@@ -77,6 +77,7 @@ def create_app(config_name=None):
     
     # Register error handlers
     register_error_handlers(app)
+    register_jwt_handlers()
     
     # Setup logging
     setup_logging(app)
@@ -162,6 +163,20 @@ def create_app(config_name=None):
     register_cli_commands(app)
     
     return app
+
+
+def register_jwt_handlers():
+    """Answer every token problem with 401, so the frontend knows to refresh
+    or sign the user in again. (Flask-JWT-Extended uses 422 for malformed or
+    badly signed tokens by default, which left users stuck.)"""
+
+    def _unauthorized(message):
+        return jsonify({'error': message}), 401
+
+    jwt.invalid_token_loader(lambda reason: _unauthorized('Invalid token'))
+    jwt.unauthorized_loader(lambda reason: _unauthorized('Authentication required'))
+    jwt.expired_token_loader(lambda header, payload: _unauthorized('Token has expired'))
+    jwt.revoked_token_loader(lambda header, payload: _unauthorized('Token has been revoked'))
 
 
 def register_error_handlers(app):

@@ -157,3 +157,11 @@ def test_cli_scrape_jobs(app, db, monkeypatch):
     result = app.test_cli_runner().invoke(args=['scrape-jobs'])
     assert result.exit_code == 0, result.output
     assert '1 new' in result.output
+
+
+def test_jobs_without_company_are_not_merged(db):
+    a = normalize_job(raw(company=None, title='Accountant', link='https://a.example/1'), 'jobweb_ug', {'country': 'UG'}, now=NOW)
+    b = normalize_job(raw(company=None, title='Accountant', link='https://b.example/2'), 'jobweb_ug', {'country': 'UG'}, now=NOW)
+    counts = save_jobs([a, b], now=NOW)
+    db.session.commit()
+    assert counts['added'] == 2
