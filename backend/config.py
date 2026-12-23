@@ -55,7 +55,14 @@ class BaseConfig:
     CORS_ORIGINS = _env_list('CORS_ORIGINS')
 
     RATELIMIT_STORAGE_URI = os.getenv('REDIS_URL', 'memory://')
-    RATELIMIT_DEFAULT = '200 per day;50 per hour'
+    # Applies to routes without their own limit. A single page load makes a few
+    # API calls, so this has to be generous for real users.
+    RATELIMIT_DEFAULT = os.getenv('RATELIMIT_DEFAULT', '2000 per day;300 per hour')
+    RATELIMIT_HEADERS_ENABLED = True
+
+    # Number of reverse proxies in front of the API (Render, nginx, Caddy: 1).
+    # Needed so rate limits see each visitor's real IP, not the proxy's.
+    PROXY_FIX_HOPS = int(os.getenv('PROXY_FIX_HOPS', '0'))
 
     CELERY_BROKER_URL = os.getenv('CELERY_BROKER_URL', 'redis://localhost:6379/0')
     CELERY_RESULT_BACKEND = os.getenv('CELERY_RESULT_BACKEND', 'redis://localhost:6379/0')

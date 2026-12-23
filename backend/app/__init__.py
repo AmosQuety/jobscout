@@ -29,6 +29,11 @@ def create_app(config_name=None):
         if hasattr(cfg, 'init_app'):
             cfg.init_app(app)
 
+    hops = app.config.get('PROXY_FIX_HOPS', 0)
+    if hops:
+        from werkzeug.middleware.proxy_fix import ProxyFix
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=hops, x_proto=hops, x_host=hops)
+
     # Initialize extensions
     db.init_app(app)
     bcrypt.init_app(app)

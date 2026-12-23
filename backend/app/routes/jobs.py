@@ -207,7 +207,10 @@ def get_job(job_id):
     if not job or not job.is_active:
         return jsonify({"error": "Job not found"}), 404
 
-    job.increment_views()
+    # Link previews and the frontend's server render pass preview=1 so they
+    # don't count as views.
+    if request.args.get('preview') != '1':
+        job.increment_views()
     job_dict = job.to_dict(include_relationships=True)
 
     current_user_id = get_current_user_id()

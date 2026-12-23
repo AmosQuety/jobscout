@@ -69,3 +69,27 @@ def test_create_admin_cli(app, db, monkeypatch):
     assert result.exit_code == 0 and 'Generated password' in result.output
     from app.models import User
     assert User.query.filter_by(email='boss@example.com').one().is_admin
+
+
+def test_rate_limit_storage_comes_from_config():
+    """Regression: the limiter hardcoded memory:// and ignored REDIS_URL."""
+    from app.extensions import limiter
+    assert limiter._storage_uri is None
+
+
+def test_proxy_fix_uses_forwarded_ip():
+    from app import create_app
+    from config import TestingConfig
+    TestingConfig.PROXY_FIX_HOPS = 1
+    try:
+        app = create_app('testing')
+    finally:
+        TestingConfig.PROXY_FIX_HOPS = 0
+
+    @app.route('/_ip')
+    def _ip():
+        from flask import request
+        return request.remote_addr or ''
+
+    r = app.test_client().get('/_ip', headers={'X-Forwarded-For': '41.210.1.2'})
+    assert r.get_data(as_text=True) == '41.210.1.2'

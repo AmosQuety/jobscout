@@ -14,7 +14,10 @@ PostgreSQL database.
 | `RELIEFWEB_APPNAME` | the biggest source of NGO/UN jobs | request at <https://apidoc.reliefweb.int/> |
 | `CORS_ORIGINS`, `FRONTEND_URL` | the frontend's public URL | your domain |
 
-Optional: Redis (shared rate limits across API workers), Sentry (`SENTRY_DSN`),
+Behind a reverse proxy (Render, nginx, Caddy …) set `PROXY_FIX_HOPS=1` so rate limits see
+each visitor's IP rather than the proxy's.
+
+Optional: Redis via `REDIS_URL` (shared rate limits across API workers), Sentry (`SENTRY_DSN`),
 company boards (`GREENHOUSE_BOARDS`, `LEVER_COMPANIES`).
 
 ## Option A: Docker Compose (one server)
