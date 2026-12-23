@@ -1,4 +1,4 @@
-from flask import Blueprint, request, jsonify
+from flask import Blueprint, current_app, request, jsonify
 from flask_jwt_extended import (
     create_access_token,
     create_refresh_token,
@@ -10,6 +10,8 @@ from marshmallow import Schema, fields, validate, ValidationError
 
 from app.models import db, User
 from app.extensions import limiter
+from app.services.mailer import send_email
+from app.services.tokens import make_reset_token, user_from_reset_token
 
 auth_bp = Blueprint('auth', __name__, url_prefix='/api/v1/auth')
 
@@ -20,7 +22,7 @@ auth_bp = Blueprint('auth', __name__, url_prefix='/api/v1/auth')
 
 class RegisterSchema(Schema):
     email = fields.Email(required=True)
-    password = fields.Str(required=True, validate=validate.Length(min=8))
+    password = fields.Str(required=True, validate=validate.Length(min=8, max=128))
     first_name = fields.Str(required=True, validate=validate.Length(min=1, max=100))
     last_name = fields.Str(required=True, validate=validate.Length(min=1, max=100))
 
@@ -33,7 +35,21 @@ class LoginSchema(Schema):
 class UpdateProfileSchema(Schema):
     first_name = fields.Str(validate=validate.Length(min=1, max=100))
     last_name = fields.Str(validate=validate.Length(min=1, max=100))
-    password = fields.Str(validate=validate.Length(min=8))
+    password = fields.Str(validate=validate.Length(min=8, max=128))
+    current_password = fields.Str()
+
+
+class ForgotPasswordSchema(Schema):
+    email = fields.Email(required=True)
+
+
+class ResetPasswordSchema(Schema):
+    token = fields.Str(required=True)
+    password = fields.Str(required=True, validate=validate.Length(min=8, max=128))
+
+
+class DeleteAccountSchema(Schema):
+    password = fields.Str(required=True)
 
 
 # ==========================================
@@ -79,7 +95,8 @@ def register():
 
     except Exception as e:
         db.session.rollback()
-        return jsonify({"error": "Registration failed", "message": str(e)}), 500
+        current_app.logger.exception('register failed')
+        return jsonify({"error": "Registration failed"}), 500
 
 
 @auth_bp.route('/login', methods=['POST'])
@@ -120,12 +137,14 @@ def refresh():
     Exchange a refresh token for a new access token.
     """
     user_id = int(get_jwt_identity())
-    user = User.query.get(user_id)
+    user = db.session.get(User, user_id)
 
     if not user or not user.is_active:
         return jsonify({"error": "User not found or deactivated"}), 401
 
-    new_access_token = create_access_token(identity=user_id)
+    # The JWT subject must be a string; an int here broke every request made
+    # with a refreshed token ("Subject must be a string").
+    new_access_token = create_access_token(identity=str(user_id))
     return jsonify({"access_token": new_access_token}), 200
 
 
@@ -136,7 +155,7 @@ def get_profile():
     Get the current user's profile.
     """
     user_id = int(get_jwt_identity())
-    user = User.query.get(user_id)
+    user = db.session.get(User, user_id)
 
     if not user:
         return jsonify({"error": "User not found"}), 404
@@ -156,7 +175,7 @@ def update_profile():
     Body: { first_name?, last_name?, password? }
     """
     user_id = int(get_jwt_identity())
-    user = User.query.get(user_id)
+    user = db.session.get(User, user_id)
 
     if not user:
         return jsonify({"error": "User not found"}), 404
@@ -172,6 +191,8 @@ def update_profile():
         if 'last_name' in data:
             user.last_name = data['last_name']
         if 'password' in data:
+            if not user.check_password(data.get('current_password') or ''):
+                return jsonify({"error": "Your current password is incorrect"}), 400
             user.set_password(data['password'])
 
         db.session.commit()
@@ -179,23 +200,67 @@ def update_profile():
 
     except Exception as e:
         db.session.rollback()
-        return jsonify({"error": "Failed to update profile", "message": str(e)}), 500
+        current_app.logger.exception('update_profile failed')
+        return jsonify({"error": "Failed to update profile"}), 500
+
+
+@auth_bp.route('/profile', methods=['DELETE'])
+@jwt_required()
+@limiter.limit("5 per hour")
+def delete_account():
+    """Delete the current user and everything saved under the account."""
+    user = db.session.get(User, int(get_jwt_identity()))
+    if not user:
+        return jsonify({"error": "User not found"}), 404
+    try:
+        data = DeleteAccountSchema().load(request.get_json() or {})
+    except ValidationError as err:
+        return jsonify({"error": "Validation failed", "messages": err.messages}), 400
+    if not user.check_password(data['password']):
+        return jsonify({"error": "Password is incorrect"}), 400
+    db.session.delete(user)
+    db.session.commit()
+    return jsonify({"message": "Account deleted"}), 200
 
 
 @auth_bp.route('/forgot-password', methods=['POST'])
 @limiter.limit("5 per hour")
 def forgot_password():
-    """Send password reset email (stub — ready for mail provider integration)."""
-    data = request.get_json() or {}
-    email = data.get('email', '').lower().strip()
-    # Always return 200 to prevent email enumeration
-    # TODO: Generate a reset token, store in DB, send email via Resend/Mailgun
-    return jsonify({"message": "If that email exists, a reset link has been sent."}), 200
+    """Email a password reset link. Always answers the same way, so the
+    response never reveals whether an address has an account."""
+    generic = {"message": "If that email has an account, a reset link has been sent."}
+    try:
+        data = ForgotPasswordSchema().load(request.get_json() or {})
+    except ValidationError as err:
+        return jsonify({"error": "Validation failed", "messages": err.messages}), 400
+
+    user = User.query.filter_by(email=data['email'].lower().strip()).first()
+    if user and user.is_active:
+        token = make_reset_token(user)
+        link = f"{current_app.config['FRONTEND_URL']}/reset-password?token={token}"
+        minutes = current_app.config.get('PASSWORD_RESET_MAX_AGE', 3600) // 60
+        send_email(
+            user.email,
+            'Reset your JobScout password',
+            f"Hi {user.first_name},\n\nUse this link to choose a new JobScout password. "
+            f"It works once and expires in {minutes} minutes:\n\n{link}\n\n"
+            "If you didn't ask for this, you can ignore this email.",
+        )
+    return jsonify(generic), 200
 
 
 @auth_bp.route('/reset-password', methods=['POST'])
 @limiter.limit("10 per hour")
 def reset_password():
-    """Reset password using a token (stub)."""
-    # TODO: Validate token from DB, update password, invalidate token
-    return jsonify({"message": "Password reset — not yet implemented."}), 501
+    """Set a new password using the token from the reset email."""
+    try:
+        data = ResetPasswordSchema().load(request.get_json() or {})
+    except ValidationError as err:
+        return jsonify({"error": "Validation failed", "messages": err.messages}), 400
+
+    user = user_from_reset_token(data['token'])
+    if not user:
+        return jsonify({"error": "This reset link is invalid or has expired"}), 400
+    user.set_password(data['password'])
+    db.session.commit()
+    return jsonify({"message": "Password updated. You can sign in now."}), 200

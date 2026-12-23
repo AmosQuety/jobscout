@@ -9,6 +9,9 @@ on:
 jobs:
   backend-test:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ['3.11', '3.12']
     services:
       postgres:
         image: postgres:15
@@ -27,7 +30,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
       - name: Install dependencies
         working-directory: ./backend
         run: pip install -r requirements.txt
@@ -35,17 +40,31 @@ jobs:
         working-directory: ./backend
         env:
           FLASK_ENV: testing
-          DATABASE_URL: postgresql://test_user:test_pass@localhost:5432/jobscout_test
         run: pytest
+      - name: Migrations build the schema on PostgreSQL
+        working-directory: ./backend
+        env:
+          FLASK_APP: run.py
+          FLASK_ENV: development
+          DATABASE_URL: postgresql://test_user:test_pass@localhost:5432/jobscout_test
+        run: |
+          flask db upgrade
+          flask db check
 
-  frontend-lint:
+  frontend:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
       - run: npm ci
         working-directory: ./frontend
       - run: npm run lint
         working-directory: ./frontend
+      - run: npm run build
+        working-directory: ./frontend
+        env:
+          NEXT_PUBLIC_API_URL: http://localhost:5000

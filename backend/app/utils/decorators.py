@@ -29,9 +29,12 @@ def admin_required(fn):
     """
     @wraps(fn)
     def wrapper(*args, **kwargs):
-        from app.models import User
-        user_id = get_jwt_identity()
-        user = User.query.get(user_id)
+        from app.models import User, db
+        try:
+            user_id = int(get_jwt_identity())
+        except (TypeError, ValueError):
+            return jsonify({'error': 'Admin privilege required'}), 403
+        user = db.session.get(User, user_id)
         if not user or not user.is_admin:
             return jsonify({'error': 'Admin privilege required'}), 403
         return fn(*args, **kwargs)

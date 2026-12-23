@@ -24,6 +24,7 @@ class User(db.Model):
     # Relationships
     saved_jobs = db.relationship('SavedJob', backref='user', lazy='dynamic', cascade='all, delete-orphan')
     applications = db.relationship('JobApplication', backref='user', lazy='dynamic', cascade='all, delete-orphan')
+    saved_searches = db.relationship('SavedSearch', backref='user', lazy='dynamic', cascade='all, delete-orphan')
 
     def set_password(self, password: str):
         self.password_hash = bcrypt.generate_password_hash(password).decode('utf-8')
@@ -62,7 +63,16 @@ class Job(db.Model):
     view_count = db.Column(db.Integer, default=0, nullable=False)
     application_count = db.Column(db.Integer, default=0, nullable=False)
     expiry_date = db.Column(db.DateTime(timezone=True), nullable=True, index=True)
-    created_at = db.Column(db.DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    # Two-letter country code (UG, KE, TZ, ...) or None for remote/unknown.
+    country = db.Column(db.String(2), nullable=True, index=True)
+    is_remote = db.Column(db.Boolean, default=False, nullable=False, index=True)
+    category = db.Column(db.String(255), nullable=True)
+    salary = db.Column(db.String(255), nullable=True)
+    external_id = db.Column(db.String(255), nullable=True)
+    # Same value for one vacancy posted on several boards; used to merge duplicates.
+    fingerprint = db.Column(db.String(40), nullable=True, index=True)
+    last_seen_at = db.Column(db.DateTime(timezone=True), nullable=True)
+    created_at = db.Column(db.DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True)
     updated_at = db.Column(db.DateTime(timezone=True), default=lambda: datetime.now(timezone.utc),
                            onupdate=lambda: datetime.now(timezone.utc))
 
@@ -76,15 +86,24 @@ class Job(db.Model):
         )
         db.session.commit()
 
-    def to_dict(self, include_relationships=False):
+    def to_dict(self, include_relationships=False, summary=False):
+        from config import source_label
+        description = self.description
+        if summary and description and len(description) > 300:
+            description = description[:300].rsplit(' ', 1)[0] + '…'
         data = {
             'id': self.id,
             'title': self.title,
             'company': self.company,
             'location': self.location,
             'link': self.link,
-            'description': self.description,
+            'description': description,
             'source': self.source,
+            'source_label': source_label(self.source),
+            'country': self.country,
+            'is_remote': bool(self.is_remote),
+            'category': self.category,
+            'salary': self.salary,
             'job_type': self.job_type,
             'pub_date': self.pub_date.isoformat() if self.pub_date else None,
             'is_active': self.is_active,
@@ -172,6 +191,8 @@ class JobFetchLog(db.Model):
     status = db.Column(db.String(50), nullable=False)  # running, success, failed
     jobs_found = db.Column(db.Integer, default=0)
     jobs_added = db.Column(db.Integer, default=0)
+    jobs_updated = db.Column(db.Integer, default=0)
+    jobs_skipped = db.Column(db.Integer, default=0)
     error_message = db.Column(db.Text, nullable=True)
     duration_seconds = db.Column(db.Float, nullable=True)
 
@@ -183,9 +204,44 @@ class JobFetchLog(db.Model):
             'status': self.status,
             'jobs_found': self.jobs_found,
             'jobs_added': self.jobs_added,
+            'jobs_updated': self.jobs_updated,
+            'jobs_skipped': self.jobs_skipped,
             'error_message': self.error_message,
             'duration_seconds': self.duration_seconds,
         }
 
     def __repr__(self):
         return f'<JobFetchLog source={self.source} status={self.status}>'
+
+
+APPLICATION_STATUSES = ['saved', 'applied', 'interviewing', 'offer', 'rejected', 'accepted', 'withdrawn']
+ALERT_FREQUENCIES = ['daily', 'weekly', 'off']
+SEARCH_FILTER_KEYS = ['search', 'country', 'location', 'job_type', 'source', 'remote', 'category']
+
+
+class SavedSearch(db.Model):
+    """A search the user wants to re-run, optionally emailed as an alert."""
+    __tablename__ = 'saved_searches'
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='CASCADE'), nullable=False, index=True)
+    name = db.Column(db.String(120), nullable=False)
+    filters = db.Column(db.JSON, nullable=False, default=dict)
+    frequency = db.Column(db.String(10), nullable=False, default='daily')  # daily, weekly, off
+    last_sent_at = db.Column(db.DateTime(timezone=True), nullable=True)
+    created_at = db.Column(db.DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at = db.Column(db.DateTime(timezone=True), default=lambda: datetime.now(timezone.utc),
+                           onupdate=lambda: datetime.now(timezone.utc))
+
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'name': self.name,
+            'filters': self.filters or {},
+            'frequency': self.frequency,
+            'last_sent_at': self.last_sent_at.isoformat() if self.last_sent_at else None,
+            'created_at': self.created_at.isoformat() if self.created_at else None,
+        }
+
+    def __repr__(self):
+        return f'<SavedSearch user={self.user_id} {self.name!r}>'

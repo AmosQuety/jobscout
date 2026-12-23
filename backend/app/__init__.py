@@ -1,6 +1,8 @@
 # app/__init__.py - Application Factory Pattern
 import os
 import logging
+
+import click
 from flask import Flask, jsonify
 from flask_cors import CORS
 from flask_migrate import Migrate
@@ -19,6 +21,7 @@ def create_app(config_name=None):
     
     app = Flask(__name__)
     app.config.from_object(config_by_name[config_name])
+    app.config['ENV_NAME'] = config_name
 
     # Enforce production hardening
     if config_name == 'production':
@@ -60,10 +63,12 @@ def create_app(config_name=None):
     from app.routes.auth import auth_bp
     from app.routes.jobs import jobs_bp
     from app.routes.admin import admin_bp
+    from app.routes.alerts import alerts_bp
 
     app.register_blueprint(auth_bp)
     app.register_blueprint(jobs_bp)
     app.register_blueprint(admin_bp)
+    app.register_blueprint(alerts_bp)
     
     # Register error handlers
     register_error_handlers(app)
@@ -96,7 +101,8 @@ def create_app(config_name=None):
             db.session.execute(db.text('SELECT 1'))
             checks['database'] = {'status': 'ok', 'latency_ms': round((time.time()-start)*1000, 1)}
         except Exception as e:
-            checks['database'] = {'status': 'error', 'error': str(e)}
+            app.logger.error('Health check: database error: %s', e)
+            checks['database'] = {'status': 'error'}
             status_code = 503
 
         # Redis check (if configured)
@@ -109,7 +115,8 @@ def create_app(config_name=None):
                 r.ping()
                 checks['redis'] = {'status': 'ok', 'latency_ms': round((time.time()-start)*1000, 1)}
             except Exception as e:
-                checks['redis'] = {'status': 'error', 'error': str(e)}
+                app.logger.error('Health check: redis error: %s', e)
+                checks['redis'] = {'status': 'error'}
                 status_code = 503
         else:
             checks['redis'] = {'status': 'not_configured'}
@@ -135,13 +142,14 @@ def create_app(config_name=None):
     def api_info():
         return jsonify({
             'name': 'JobScout API',
-            'version': '1.0.0',
+            'version': '2.0.0',
             'description': 'East Africa and remote job aggregation platform',
             'endpoints': {
                 'auth': '/api/v1/auth',
                 'jobs': '/api/v1/jobs',
+                'alerts': '/api/v1/alerts',
+                'admin': '/api/v1/admin',
                 'health': '/health',
-                'docs': '/api/v1/docs'
             }
         }), 200
     
@@ -234,36 +242,45 @@ def register_cli_commands(app):
         print('[OK] Database initialized')
     
     @app.cli.command('create-admin')
-    def create_admin():
-        """Create an admin user"""
+    @click.option('--email', default=lambda: os.getenv('ADMIN_EMAIL', ''), help='Admin email (or ADMIN_EMAIL)')
+    def create_admin(email):
+        """Create an admin user, or make an existing user an admin.
+
+        The password comes from ADMIN_PASSWORD; if that is not set, a strong
+        random one is generated and shown once.
+        """
+        import secrets
         from app.models import User
-        
-        email = os.getenv('ADMIN_EMAIL', 'admin@jobscout.com')
-        password = os.getenv('ADMIN_PASSWORD', 'changeme123')
-        
+
+        email = (email or '').strip().lower()
+        if not email:
+            raise click.UsageError('Give --email or set ADMIN_EMAIL')
+
         existing = User.query.filter_by(email=email).first()
         if existing:
-            print(f'[SKIP] Admin user {email} already exists')
+            existing.is_admin = True
+            db.session.commit()
+            click.echo(f'[OK] {email} is now an admin')
             return
-        
-        admin = User(
-            email=email,
-            first_name='Admin',
-            last_name='User',
-            is_admin=True
-        )
+
+        password = os.getenv('ADMIN_PASSWORD') or secrets.token_urlsafe(14)
+        admin = User(email=email, first_name='Admin', last_name='User', is_admin=True)
         admin.set_password(password)
-        
         db.session.add(admin)
         db.session.commit()
-        
-        print(f'[OK] Admin user created: {email}')
-        print(f'  Password: {password}')
-        print('  [!] CHANGE THIS PASSWORD IMMEDIATELY!')
-    
+        click.echo(f'[OK] Admin user created: {email}')
+        if not os.getenv('ADMIN_PASSWORD'):
+            click.echo(f'  Generated password (shown once): {password}')
+
     @app.cli.command('seed-jobs')
     def seed_jobs():
-        """Seed database with realistic Uganda job data for development/testing"""
+        """Fill a development database with sample jobs (refused in production).
+
+        These are made-up listings with example.com links, for trying the UI
+        locally. They must never be shown to real job seekers.
+        """
+        if app.config.get('ENV_NAME') == 'production':
+            raise click.ClickException('seed-jobs only runs outside production; it adds sample jobs.')
         from app.models import Job
         from datetime import datetime, timezone, timedelta
 
@@ -316,6 +333,10 @@ def register_cli_commands(app):
         for job_data in sample_jobs:
             existing = Job.query.filter_by(link=job_data['link']).first()
             if not existing:
+                job_data['source'] = 'sample'
+                job_data.setdefault('country', 'UG')
+                job_data['is_remote'] = (job_data.get('location') == 'Remote')
+                job_data['expiry_date'] = job_data['pub_date'] + timedelta(days=45)
                 db.session.add(Job(**job_data))
                 added += 1
 
@@ -323,69 +344,49 @@ def register_cli_commands(app):
         print(f'[OK] {added} sample jobs added ({len(sample_jobs) - added} already existed)')
     
     @app.cli.command('scrape-jobs')
-    def scrape_jobs():
-        """Run all scrapers and save jobs to the database (no Redis/Celery needed)"""
-        from app.models import Job
-        from config import JOB_SOURCES
-        from app.scrapers.uganda_scrapers import get_scraper
+    @click.option('--source', 'sources', multiple=True, help='Only run these sources')
+    @click.option('--force', is_flag=True, help='Ignore per-source minimum intervals')
+    def scrape_jobs(sources, force):
+        """Fetch jobs from every enabled source and save them (no Redis needed)."""
+        from app.services.ingest import run_all_sources
 
-        source_names = [
-            name for name, cfg in JOB_SOURCES.items()
-            if cfg.get('enabled', True)
-        ]
-        scrapers = [scraper for scraper in (get_scraper(name) for name in source_names) if scraper]
-
-        total_added = 0
-        for scraper in scrapers:
-            print(f'\nScraping {scraper.source_name}...')
-            try:
-                jobs = scraper.scrape()
-                print(f'  Found {len(jobs)} jobs')
-                added = 0
-                for job_data in jobs:
-                    if not job_data.get('link'):
-                        continue
-                    existing = Job.query.filter_by(link=job_data['link']).first()
-                    if not existing:
-                        job = Job(
-                            title=job_data.get('title', 'Untitled'),
-                            company=job_data.get('company'),
-                            location=job_data.get('location'),
-                            link=job_data['link'],
-                            description=job_data.get('description'),
-                            source=job_data.get('source', scraper.source_name),
-                            job_type=job_data.get('job_type'),
-                            pub_date=job_data.get('pub_date'),
-                        )
-                        db.session.add(job)
-                        added += 1
-                db.session.commit()
-                print(f'  [OK] Saved {added} new jobs')
-                total_added += added
-            except Exception as e:
-                db.session.rollback()
-                print(f'  [FAIL] Error: {e}')
-
-        print(f'\n✓ Done — {total_added} new jobs added to database')
+        summary = run_all_sources(only=list(sources) or None, force=force)
+        for r in summary['results']:
+            if r['status'] == 'success':
+                click.echo(f"[OK]   {r['source']}: {r['jobs_found']} found, {r['jobs_added']} new, "
+                           f"{r['jobs_updated']} updated, {r['jobs_skipped']} skipped")
+            elif r['status'] == 'skipped':
+                click.echo(f"[SKIP] {r['source']}: ran recently")
+            else:
+                click.echo(f"[FAIL] {r['source']}: {r.get('error')}")
+        click.echo(f"Done: {summary['jobs_added']} new jobs, {summary['expired']} expired jobs retired")
 
     @app.cli.command('test-scraper')
-    def test_scraper():
-        """Test configured job scrapers"""
-        from config import JOB_SOURCES
-        from app.scrapers.uganda_scrapers import get_scraper
+    @click.argument('source', required=False)
+    def test_scraper(source):
+        """Fetch from sources without saving anything, and show a sample."""
+        from app.services.ingest import enabled_sources, normalize_job, should_keep
+        from app.sources import SourceError, build_source
 
-        source_names = [
-            name for name, cfg in JOB_SOURCES.items()
-            if cfg.get('enabled', True)
-        ]
-        scrapers = [scraper for scraper in (get_scraper(name) for name in source_names) if scraper]
-        
-        for scraper in scrapers:
-            print(f'\nTesting {scraper.source_name}...')
+        targets = enabled_sources([source] if source else None)
+        if not targets:
+            click.echo('No matching enabled sources. Check JOB_SOURCES and your .env')
+        for name, cfg in targets.items():
+            click.echo(f'\n{name} ({cfg.get("type")})')
             try:
-                jobs = scraper.scrape()
-                print(f'[OK] Found {len(jobs)} jobs')
-                if jobs:
-                    print(f'  Sample: {jobs[0]["title"]} at {jobs[0]["company"]}')
-            except Exception as e:
-                print(f'[FAIL] Error: {e}')
+                raw = build_source(name, cfg).fetch()
+            except SourceError as exc:
+                click.echo(f'  [FAIL] {exc}')
+                continue
+            kept = [j for j in (normalize_job(r, name, cfg) for r in raw) if j and should_keep(j)]
+            click.echo(f'  [OK] {len(raw)} fetched, {len(kept)} would be kept')
+            for job in kept[:3]:
+                click.echo(f"    - {job['title']} | {job.get('company') or '?'} | {job.get('location') or '?'}")
+
+    @app.cli.command('send-alerts')
+    def send_alerts():
+        """Email the job alerts that are due now."""
+        from app.services.alerts import send_due_alerts
+
+        stats = send_due_alerts()
+        click.echo(f"[OK] {stats['sent']} sent, {stats['empty']} had no new jobs, {stats['failed']} failed")

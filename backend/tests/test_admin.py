@@ -20,9 +20,10 @@ def test_scraper_health_endpoint_success(client, admin_user, db):
     
     assert r.status_code == 200
     data = r.get_json()
-    assert data['total'] == 2
     assert data['healthy'] == 1
     assert data['failing'] == 1
+    logged = {row['source'] for row in data['scrapers'] if row['status'] != 'never_run'}
+    assert logged == {'src1', 'src2'}
     
     # Failing should be sorted first
     assert data['scrapers'][0]['status'] == 'failed'
@@ -42,3 +43,29 @@ def test_scraper_health_endpoint_forbidden(client, sample_user):
     
     assert r.status_code == 403
     assert 'Admin privilege required' in r.get_json()['error']
+
+
+def _admin_headers(client):
+    token = client.post('/api/v1/auth/login', json={'email': 'admin@example.com', 'password': 'adminpass123'}).get_json()['access_token']
+    return {'Authorization': f'Bearer {token}'}
+
+
+def test_moderate_job(client, admin_user, sample_job):
+    h = _admin_headers(client)
+    r = client.patch(f'/api/v1/admin/jobs/{sample_job.id}', headers=h, json={'is_featured': True})
+    assert r.status_code == 200 and r.get_json()['job']['is_featured'] is True
+    r = client.patch(f'/api/v1/admin/jobs/{sample_job.id}', headers=h, json={'is_active': False})
+    assert client.get(f'/api/v1/jobs/{sample_job.id}').status_code == 404
+
+
+def test_admin_overview(client, admin_user):
+    data = client.get('/api/v1/admin/overview', headers=_admin_headers(client)).get_json()
+    assert data['users'] == 1
+
+
+def test_create_admin_cli(app, db, monkeypatch):
+    monkeypatch.delenv('ADMIN_PASSWORD', raising=False)
+    result = app.test_cli_runner().invoke(args=['create-admin', '--email', 'boss@example.com'])
+    assert result.exit_code == 0 and 'Generated password' in result.output
+    from app.models import User
+    assert User.query.filter_by(email='boss@example.com').one().is_admin

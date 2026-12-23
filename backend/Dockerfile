@@ -2,9 +2,12 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    FLASK_APP=run.py
+
 # System dependencies
-RUN apt-get update && apt-get install -y \
-    gcc libpq-dev curl \
+RUN apt-get update && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Python dependencies
@@ -20,8 +23,8 @@ USER appuser
 
 EXPOSE 5000
 
-# Health check
-HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD curl -f http://localhost:5000/health || exit 1
+HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \
+    CMD curl -f http://localhost:${PORT:-5000}/health || exit 1
 
-CMD ["gunicorn", "--config", "gunicorn.conf.py", "run:app"]
+# Apply database migrations, then serve the API.
+CMD ["sh", "-c", "flask db upgrade && exec gunicorn --config gunicorn.conf.py run:app"]
