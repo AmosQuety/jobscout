@@ -49,6 +49,7 @@ def sample_job(db):
         location='Kampala',
         link='https://example.com/jobs/1',
         source='brightermonday_ug',
+        country='UG',
         description='A great job',
         pub_date=datetime.now(timezone.utc),
     )

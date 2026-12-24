@@ -103,8 +103,14 @@ def test_update_me_name(client, sample_user):
 
 def test_update_me_password(client, sample_user):
     headers = auth_headers(client, 'test@example.com', 'password123')
+    # The current password is required to set a new one.
+    r_bad = client.put('/api/v1/auth/profile', headers=headers, json={
+        'password': 'newpassword123', 'current_password': 'wrong-password'
+    })
+    assert r_bad.status_code == 400
+
     r = client.put('/api/v1/auth/profile', headers=headers, json={
-        'password': 'newpassword123'
+        'password': 'newpassword123', 'current_password': 'password123'
     })
     assert r.status_code == 200
     
@@ -121,3 +127,51 @@ def test_update_me_password_too_short(client, sample_user):
         'password': '123'
     })
     assert r.status_code == 400
+
+
+def test_refreshed_token_works(client, sample_user):
+    """Regression: refreshed tokens had an int subject and every request failed with 422."""
+    login = client.post('/api/v1/auth/login', json={'email': 'test@example.com', 'password': 'password123'}).get_json()
+    new = client.post('/api/v1/auth/refresh', headers={'Authorization': f"Bearer {login['refresh_token']}"})
+    assert new.status_code == 200
+    r = client.get('/api/v1/auth/profile', headers={'Authorization': f"Bearer {new.get_json()['access_token']}"})
+    assert r.status_code == 200
+
+
+def test_password_reset_flow(client, sample_user):
+    from app.services import mailer
+    mailer.outbox.clear()
+
+    r = client.post('/api/v1/auth/forgot-password', json={'email': 'TEST@example.com'})
+    assert r.status_code == 200
+    body = mailer.outbox[-1].get_content()
+    token = body.split('reset-password?token=')[1].split()[0]
+
+    # Unknown emails get the same answer and no email.
+    count = len(mailer.outbox)
+    r2 = client.post('/api/v1/auth/forgot-password', json={'email': 'nobody@example.com'})
+    assert r2.get_json() == r.get_json()
+    assert len(mailer.outbox) == count
+
+    assert client.post('/api/v1/auth/reset-password', json={'token': 'bad', 'password': 'newpass1234'}).status_code == 400
+    ok = client.post('/api/v1/auth/reset-password', json={'token': token, 'password': 'newpass1234'})
+    assert ok.status_code == 200
+    # The link only works once.
+    again = client.post('/api/v1/auth/reset-password', json={'token': token, 'password': 'another1234'})
+    assert again.status_code == 400
+
+    assert client.post('/api/v1/auth/login', json={'email': 'test@example.com', 'password': 'newpass1234'}).status_code == 200
+
+
+def test_delete_account(client, sample_user):
+    headers = auth_headers(client)
+    assert client.delete('/api/v1/auth/profile', headers=headers, json={'password': 'wrong'}).status_code == 400
+    assert client.delete('/api/v1/auth/profile', headers=headers, json={'password': 'password123'}).status_code == 200
+    assert client.post('/api/v1/auth/login', json={'email': 'test@example.com', 'password': 'password123'}).status_code == 401
+
+
+def test_bad_tokens_get_401_not_422(client):
+    for header in ['Bearer garbage', 'Bearer a.b.c']:
+        r = client.get('/api/v1/auth/profile', headers={'Authorization': header})
+        assert r.status_code == 401
+    assert client.post('/api/v1/auth/refresh', headers={'Authorization': 'Bearer nope'}).status_code == 401

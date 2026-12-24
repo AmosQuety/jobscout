@@ -1,78 +1,96 @@
 'use client';
+import { useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Briefcase, Bookmark, ClipboardList, LogIn, UserPlus, LogOut, User } from 'lucide-react';
+import { Briefcase, LogIn, UserPlus, LogOut, User, Menu, X } from 'lucide-react';
 import { useAuth } from '@/lib/auth';
 
 export default function Navbar() {
   const { user, logout, isAuthenticated } = useAuth();
   const pathname = usePathname();
+  const [open, setOpen] = useState(false);
 
-  const navLink = (href: string, label: string) => (
-    <Link
-      href={href}
-      className={`text-sm font-medium transition-colors ${
-        pathname === href
-          ? 'text-white'
-          : 'text-slate-300 hover:text-white'
-      }`}
-    >
-      {label}
-    </Link>
-  );
+  const links = [
+    { href: '/jobs', label: 'Browse Jobs', show: true },
+    { href: '/saved', label: 'Saved', show: isAuthenticated },
+    { href: '/applications', label: 'Applications', show: isAuthenticated },
+    { href: '/alerts', label: 'Alerts', show: isAuthenticated },
+    { href: '/admin', label: 'Admin', show: !!user?.is_admin },
+  ].filter((l) => l.show);
+
+  const linkClass = (href: string) =>
+    `text-sm font-medium transition-colors ${pathname === href || pathname.startsWith(href + '/') ? 'text-white' : 'text-slate-300 hover:text-white'}`;
 
   return (
     <nav className="bg-slate-900 border-b border-slate-800 sticky top-0 z-50">
-      <div className="max-w-6xl mx-auto px-4 h-14 flex items-center justify-between">
-        {/* Logo */}
-        <Link href="/" className="flex items-center gap-2 text-white font-bold text-lg">
+      <div className="max-w-6xl mx-auto px-4 h-14 flex items-center justify-between gap-4">
+        <Link href="/" className="flex items-center gap-2 text-white font-bold text-lg shrink-0" onClick={() => setOpen(false)}>
           <Briefcase className="w-5 h-5 text-green-400" />
-          JobScout <span className="text-green-400">UG</span>
+          JobScout
         </Link>
 
-        {/* Nav links */}
-        <div className="flex items-center gap-6">
-          {navLink('/jobs', 'Browse Jobs')}
-          {isAuthenticated && navLink('/saved', 'Saved')}
-          {isAuthenticated && navLink('/applications', 'Applications')}
+        <div className="hidden md:flex items-center gap-6">
+          {links.map((l) => (
+            <Link key={l.href} href={l.href} className={linkClass(l.href)}>{l.label}</Link>
+          ))}
         </div>
 
-        {/* Auth */}
-        <div className="flex items-center gap-3">
+        <div className="hidden md:flex items-center gap-3">
           {isAuthenticated ? (
             <>
-              <span className="flex items-center gap-1.5 text-sm text-slate-300">
+              <Link href="/account" className="flex items-center gap-1.5 text-sm text-slate-300 hover:text-white">
                 <User className="w-4 h-4" />
                 {user?.first_name}
-              </span>
-              <button
-                onClick={logout}
-                className="flex items-center gap-1.5 text-sm text-slate-300 hover:text-white transition-colors"
-              >
+              </Link>
+              <button onClick={logout} className="flex items-center gap-1.5 text-sm text-slate-300 hover:text-white transition-colors">
                 <LogOut className="w-4 h-4" />
-                Logout
+                Log out
               </button>
             </>
           ) : (
             <>
-              <Link
-                href="/login"
-                className="flex items-center gap-1.5 text-sm text-slate-300 hover:text-white transition-colors"
-              >
+              <Link href="/login" className="flex items-center gap-1.5 text-sm text-slate-300 hover:text-white transition-colors">
                 <LogIn className="w-4 h-4" />
-                Login
+                Log in
               </Link>
-              <Link
-                href="/signup"
-                className="flex items-center gap-1.5 text-sm bg-green-600 hover:bg-green-500 text-white px-3 py-1.5 rounded-md transition-colors"
-              >
+              <Link href="/signup" className="flex items-center gap-1.5 text-sm bg-green-600 hover:bg-green-500 text-white px-3 py-1.5 rounded-md transition-colors">
                 <UserPlus className="w-4 h-4" />
-                Sign Up
+                Sign up
               </Link>
             </>
           )}
         </div>
+
+        <button
+          className="md:hidden text-slate-200 p-2 -mr-2"
+          onClick={() => setOpen((v) => !v)}
+          aria-label={open ? 'Close menu' : 'Open menu'}
+          aria-expanded={open}
+        >
+          {open ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+        </button>
       </div>
+
+      {open && (
+        <div className="md:hidden border-t border-slate-800 px-4 py-3 space-y-3" onClick={() => setOpen(false)}>
+          {links.map((l) => (
+            <Link key={l.href} href={l.href} className={`block ${linkClass(l.href)}`}>{l.label}</Link>
+          ))}
+          <div className="border-t border-slate-800 pt-3 flex gap-4">
+            {isAuthenticated ? (
+              <>
+                <Link href="/account" className="text-sm text-slate-300">Account</Link>
+                <button onClick={logout} className="text-sm text-slate-300">Log out</button>
+              </>
+            ) : (
+              <>
+                <Link href="/login" className="text-sm text-slate-300">Log in</Link>
+                <Link href="/signup" className="text-sm text-green-400 font-medium">Sign up</Link>
+              </>
+            )}
+          </div>
+        </div>
+      )}
     </nav>
   );
 }

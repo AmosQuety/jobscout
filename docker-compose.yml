@@ -1,5 +1,6 @@
-version: '3.9'
-
+# JobScout: database, Redis (rate limiting), API, scraper and frontend.
+#   cp backend/.env.example backend/.env   # then fill it in
+#   POSTGRES_PASSWORD=... docker compose up --build -d
 services:
   db:
     image: postgres:15-alpine
@@ -7,11 +8,12 @@ services:
     environment:
       POSTGRES_DB: jobscout_db
       POSTGRES_USER: jobscout_user
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    # Only reachable from this machine, not the internet.
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U jobscout_user -d jobscout_db"]
       interval: 10s
@@ -24,8 +26,6 @@ services:
     command: redis-server --appendonly yes
     volumes:
       - redis_data:/data
-    ports:
-      - "6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
@@ -38,10 +38,8 @@ services:
     env_file: ./backend/.env
     environment:
       - FLASK_ENV=production
-      - DATABASE_URL=postgresql://jobscout_user:${POSTGRES_PASSWORD:-changeme}@db:5432/jobscout_db
+      - DATABASE_URL=postgresql://jobscout_user:${POSTGRES_PASSWORD}@db:5432/jobscout_db
       - REDIS_URL=redis://redis:6379/0
-      - CELERY_BROKER_URL=redis://redis:6379/0
-      - CELERY_RESULT_BACKEND=redis://redis:6379/0
     ports:
       - "5000:5000"
     depends_on:
@@ -50,27 +48,30 @@ services:
       redis:
         condition: service_healthy
 
-  celery_worker:
+  # Fetches jobs every few hours, retires expired ones and sends alerts.
+  # No Celery needed. (Celery tasks still exist in app/tasks for those who prefer it.)
+  scraper:
     build: ./backend
     restart: unless-stopped
-    command: celery -A app.extensions.celery worker --loglevel=info --concurrency=2
+    command: python run_scraper_daemon.py --interval ${SCRAPER_INTERVAL_HOURS:-4}
     env_file: ./backend/.env
     environment:
       - FLASK_ENV=production
-      - DATABASE_URL=postgresql://jobscout_user:${POSTGRES_PASSWORD:-changeme}@db:5432/jobscout_db
+      - DATABASE_URL=postgresql://jobscout_user:${POSTGRES_PASSWORD}@db:5432/jobscout_db
       - REDIS_URL=redis://redis:6379/0
-      - CELERY_BROKER_URL=redis://redis:6379/0
-      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+      - SCRAPER_LOCK_FILE=/tmp/jobscout-scraper.lock
+    healthcheck:
+      disable: true
     depends_on:
-      - backend
-      - redis
-      - db
+      backend:
+        condition: service_healthy
 
   frontend:
     build:
       context: ./frontend
       args:
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:5000}
+        NEXT_PUBLIC_SITE_URL: ${NEXT_PUBLIC_SITE_URL:-http://localhost:3000}
     restart: unless-stopped
     ports:
       - "3000:3000"

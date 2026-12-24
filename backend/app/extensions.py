@@ -5,11 +5,10 @@ from celery import Celery
 
 jwt = JWTManager()
 
-limiter = Limiter(
-    key_func=get_remote_address,
-    default_limits=["200 per day", "50 per hour"],
-    storage_uri="memory://",  # overridden by RATELIMIT_STORAGE_URI in app config
-)
+# Storage and default limits come from the app config (RATELIMIT_STORAGE_URI,
+# RATELIMIT_DEFAULT). Passing them here would silently override the config,
+# which is how production used to ignore Redis.
+limiter = Limiter(key_func=get_remote_address)
 
 celery = Celery(__name__)
 

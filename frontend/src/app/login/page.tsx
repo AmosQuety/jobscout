@@ -1,14 +1,18 @@
 'use client';
-import { useState } from 'react';
+import { Suspense, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { Briefcase, Eye, EyeOff, Loader2 } from 'lucide-react';
-import api from '@/lib/api';
+import api, { errorMessage } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 
-export default function LoginPage() {
+function LoginForm() {
   const { login } = useAuth();
   const router = useRouter();
+  const params = useSearchParams();
+  const next = params.get('next');
+  // Only follow same-site paths, never another website.
+  const destination = next && next.startsWith('/') && !next.startsWith('//') ? next : '/jobs';
   const [form, setForm] = useState({ email: '', password: '' });
   const [showPw, setShowPw] = useState(false);
   const [error, setError] = useState('');
@@ -21,10 +25,9 @@ export default function LoginPage() {
     try {
       const { data } = await api.post('/auth/login', form);
       login(data.access_token, data.refresh_token, data.user);
-      router.push('/jobs');
+      router.push(destination);
     } catch (err: unknown) {
-      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message;
-      setError(msg || 'Invalid email or password.');
+      setError(errorMessage(err, 'Invalid email or password.'));
     } finally {
       setLoading(false);
     }
@@ -60,9 +63,14 @@ export default function LoginPage() {
               />
             </div>
             <div>
-              <label className="text-sm font-medium text-slate-700 mb-1 block">Password</label>
+              <div className="flex items-center justify-between mb-1">
+                <label htmlFor="password" className="text-sm font-medium text-slate-700">Password</label>
+                <Link href="/forgot-password" className="text-xs text-green-700 hover:underline">Forgot password?</Link>
+              </div>
               <div className="relative">
                 <input
+                  id="password"
+                  autoComplete="current-password"
                   type={showPw ? 'text' : 'password'}
                   required
                   value={form.password}
@@ -88,9 +96,17 @@ export default function LoginPage() {
 
         <p className="text-center text-sm text-slate-500 mt-4">
           Don&apos;t have an account?{' '}
-          <Link href="/signup" className="text-green-600 hover:underline font-medium">Sign up</Link>
+          <Link href={next ? `/signup?next=${encodeURIComponent(destination)}` : '/signup'} className="text-green-600 hover:underline font-medium">Sign up</Link>
         </p>
       </div>
     </div>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense>
+      <LoginForm />
+    </Suspense>
   );
 }

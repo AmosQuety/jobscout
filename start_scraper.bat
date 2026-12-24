@@ -9,9 +9,9 @@ echo [JobScout] Starting scraper daemon...
 :: Activate the virtual environment
 call myenv\Scripts\activate.bat
 
-:: Run the daemon — logs go to backend\logs\scraper_daemon.log
+:: Run the daemon (output appears in its window)
 :: Remove "start" to run in the foreground instead
 start "JobScout Scraper" python run_scraper_daemon.py --interval 4
 
-echo [JobScout] Daemon launched. Check logs\scraper_daemon.log for output.
+echo [JobScout] Daemon launched in its own window.
 pause

@@ -8,7 +8,7 @@ export default function NotFound() {
         <h1 className="text-6xl font-black text-green-600 mb-4">404</h1>
         <h2 className="text-2xl font-bold text-slate-800 mb-4">Page not found</h2>
         <p className="text-slate-500 mb-8">
-          The job or page you are looking for doesn't exist or has been removed.
+          The job or page you are looking for doesn&apos;t exist or has been removed.
         </p>
         <Link
           href="/jobs"

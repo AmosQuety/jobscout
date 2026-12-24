@@ -1,14 +1,18 @@
 'use client';
-import { useState } from 'react';
+import { Suspense, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { Briefcase, Eye, EyeOff, Loader2 } from 'lucide-react';
-import api from '@/lib/api';
+import api, { errorMessage } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 
-export default function SignupPage() {
+function SignupForm() {
   const { login } = useAuth();
   const router = useRouter();
+  const params = useSearchParams();
+  const next = params.get('next');
+  // Only follow same-site paths, never another website.
+  const destination = next && next.startsWith('/') && !next.startsWith('//') ? next : '/jobs';
   const [form, setForm] = useState({ first_name: '', last_name: '', email: '', password: '' });
   const [showPw, setShowPw] = useState(false);
   const [error, setError] = useState('');
@@ -24,10 +28,9 @@ export default function SignupPage() {
     try {
       const { data } = await api.post('/auth/register', form);
       login(data.access_token, data.refresh_token, data.user);
-      router.push('/jobs');
+      router.push(destination);
     } catch (err: unknown) {
-      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message;
-      setError(msg || 'Registration failed. Please try again.');
+      setError(errorMessage(err, 'Registration failed. Please try again.'));
     } finally {
       setLoading(false);
     }
@@ -117,5 +120,13 @@ export default function SignupPage() {
         </p>
       </div>
     </div>
+  );
+}
+
+export default function SignupPage() {
+  return (
+    <Suspense>
+      <SignupForm />
+    </Suspense>
   );
 }

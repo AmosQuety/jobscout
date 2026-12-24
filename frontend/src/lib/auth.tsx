@@ -1,12 +1,15 @@
 'use client';
-import { createContext, useContext, useEffect, useState, ReactNode } from 'react';
+import { createContext, ReactNode, useCallback, useContext, useSyncExternalStore } from 'react';
 import { User } from '@/types';
+import { clearSession, getUser, saveSession, subscribe, updateUser } from '@/lib/session';
 
 interface AuthContextType {
   user: User | null;
+  /** True until the browser has read the stored session. */
   loading: boolean;
   login: (access_token: string, refresh_token: string, user: User) => void;
   logout: () => void;
+  setUser: (user: User) => void;
   isAuthenticated: boolean;
 }
 
@@ -15,38 +18,27 @@ const AuthContext = createContext<AuthContextType>({
   loading: true,
   login: () => {},
   logout: () => {},
+  setUser: () => {},
   isAuthenticated: false,
 });
 
-export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
-  const [loading, setLoading] = useState(true);
+const subscribeNoop = () => () => {};
 
-  useEffect(() => {
-    const stored = localStorage.getItem('user');
-    if (stored) {
-      try { setUser(JSON.parse(stored)); } catch { /* ignore */ }
-    }
-    setLoading(false);
+export function AuthProvider({ children }: { children: ReactNode }) {
+  const user = useSyncExternalStore(subscribe, getUser, () => null);
+  // false on the server and during hydration, true once running in the browser.
+  const hydrated = useSyncExternalStore(subscribeNoop, () => true, () => false);
+
+  const login = useCallback((access: string, refresh: string, u: User) => saveSession(access, refresh, u), []);
+  const logout = useCallback(() => {
+    clearSession();
+    window.location.href = '/';
   }, []);
 
-  const login = (access_token: string, refresh_token: string, user: User) => {
-    localStorage.setItem('access_token', access_token);
-    localStorage.setItem('refresh_token', refresh_token);
-    localStorage.setItem('user', JSON.stringify(user));
-    setUser(user);
-  };
-
-  const logout = () => {
-    localStorage.removeItem('access_token');
-    localStorage.removeItem('refresh_token');
-    localStorage.removeItem('user');
-    setUser(null);
-    window.location.href = '/';
-  };
-
   return (
-    <AuthContext.Provider value={{ user, loading, login, logout, isAuthenticated: !!user }}>
+    <AuthContext.Provider
+      value={{ user, loading: !hydrated, login, logout, setUser: updateUser, isAuthenticated: !!user }}
+    >
       {children}
     </AuthContext.Provider>
   );
